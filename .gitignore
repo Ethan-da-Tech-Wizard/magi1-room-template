@@ -1,0 +1,7 @@
+# Local-only MAGI session tokens & machine state (never commit)
+.magi_local/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+Thumbs.db

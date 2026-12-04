@@ -1,0 +1,38 @@
+name: MAGI_1 Room CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-room:
+    name: Verify Room (${{ matrix.os }} / Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        python-version: [ "3.11" ]
+
+    steps:
+      - name: Checkout room repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Syntax check all Python files
+        run: python -m compileall -q .
+
+      - name: Run MAGI_1 room gate (check_magi1.py)
+        run: python check_magi1.py
+
+      - name: Run MAGI_1 unit tests
+        run: python -B -m unittest discover -s tests -v

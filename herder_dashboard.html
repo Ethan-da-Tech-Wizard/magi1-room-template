@@ -1,0 +1,1114 @@
+<!DOCTYPE html>
+<!--
+  MAGI_1 Herder Dashboard — Live Room Monitor
+  ===========================================
+  Architecture:
+  - Single self-contained HTML/CSS/JS file served by `herder_gui.py` on
+    loopback (`127.0.0.1:8781`). Zero external CDN or build dependencies.
+  - Per-session CSRF protection: `herder_gui.py` replaces the
+    `__HERDER_CSRF_TOKEN__` placeholder in <meta name="herder-token"> at
+    response time; the script attaches it via `X-Herder-Token` on all POSTs.
+  - Read-only state polling: `refresh()` polls `GET /api/state` every 2s
+    (`cache: "no-store"`) and re-renders seats, claims, plans, close-work
+    candidates, access controls, and the room activity feed.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="herder-token" content="__HERDER_CSRF_TOKEN__" />
+  <title>MAGI_1 Herder — Live Seat Monitor</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --surface: #141b24;
+      --surface-alt: #0f151d;
+      --border: #2a3647;
+      --text: #f3f6fa;
+      --muted: #b0becf;
+      --green: #34d399;
+      --green-bg: #0b2e22;
+      --amber: #fbbf24;
+      --amber-bg: #332506;
+      --red: #f87171;
+      --red-bg: #3b1111;
+      --gray: #94a3b8;
+      --gray-bg: #1e2633;
+      --accent: #60a5fa;
+      --accent-bg: #102542;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      font-size: 18px;
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding-bottom: 18px;
+      border-bottom: 2px solid var(--border);
+      margin-bottom: 24px;
+    }
+    h1 { margin: 0; font-size: 1.8rem; letter-spacing: 0.02em; }
+    .subtitle { color: var(--muted); font-size: 1rem; margin-top: 4px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; }
+    button {
+      font-size: 1rem;
+      font-weight: 700;
+      padding: 12px 18px;
+      border-radius: 10px;
+      border: 2px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+    }
+    button.primary { background: var(--accent-bg); border-color: var(--accent); color: #dbeafe; }
+    button.danger { background: var(--red-bg); border-color: var(--red); color: #fee2e2; }
+    button.ok { background: var(--green-bg); border-color: var(--green); color: #d1fae5; }
+    button.small { font-size: 0.92rem; padding: 8px 14px; }
+    .banner {
+      padding: 16px 20px;
+      border-radius: 12px;
+      margin-bottom: 22px;
+      font-weight: 700;
+      border: 2px solid var(--red);
+      background: var(--red-bg);
+      color: #fee2e2;
+      display: none;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+    .stat {
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+    }
+    .stat-label { color: var(--muted); font-size: 0.95rem; }
+    .stat-value { font-size: 2rem; font-weight: 800; margin-top: 4px; }
+    h2 { font-size: 1.35rem; margin: 28px 0 14px; }
+    h3 { font-size: 1.1rem; margin: 18px 0 10px; color: var(--muted); }
+    .panel {
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 24px;
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field.wide { grid-column: span 2; }
+    @media (max-width: 720px) { .field.wide { grid-column: span 1; } }
+    label { font-size: 0.95rem; font-weight: 700; color: var(--muted); }
+    input, select, textarea {
+      font-family: inherit;
+      font-size: 1rem;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 2px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      width: 100%;
+    }
+    textarea.invite-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.95rem;
+      min-height: 210px;
+      resize: vertical;
+      margin-top: 12px;
+      line-height: 1.45;
+    }
+    .action-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .status-msg {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--green);
+      min-height: 1.4em;
+    }
+    .status-msg.err { color: var(--red); }
+    .invite-output { display: none; margin-top: 16px; }
+    .invite-history {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .history-list { list-style: none; padding: 0; margin: 0; }
+    .history-item {
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.95rem;
+    }
+    .history-item:last-child { border-bottom: none; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .card.active { border-color: var(--green); }
+    .card.warn { border-color: var(--amber); }
+    .card.stale { border-color: var(--red); }
+    .card.released { opacity: 0.82; border-color: var(--border); }
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .seat-name { font-size: 1.25rem; font-weight: 800; }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .badge.active { background: var(--green-bg); color: var(--green); }
+    .badge.warn { background: var(--amber-bg); color: var(--amber); }
+    .badge.stale { background: var(--red-bg); color: var(--red); }
+    .badge.released { background: var(--gray-bg); color: var(--gray); }
+    .badge.blocked { background: var(--red-bg); color: var(--red); margin-left: 6px; }
+    .meta { color: var(--muted); font-size: 0.95rem; margin: 4px 0; }
+    .claims-list { margin: 10px 0 0; padding-left: 20px; font-size: 0.95rem; }
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .blocked-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+    .blocked-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: var(--red-bg);
+      border: 2px solid var(--red);
+      color: #fee2e2;
+      font-weight: 700;
+    }
+    .allow-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: var(--green-bg);
+      border: 2px solid var(--green);
+      color: #d1fae5;
+      font-weight: 700;
+    }
+    .access-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .inline-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .inline-form input {
+      max-width: 300px;
+    }
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .work-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    .work-item {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .work-item:last-child { border-bottom: none; }
+    .checkbox-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+      font-size: 0.95rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .checkbox-row input[type="checkbox"] {
+      width: 20px;
+      height: 20px;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .gate-panel {
+      display: none;
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 24px;
+    }
+    .gate-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-top: 10px;
+    }
+    .gate-issues {
+      margin: 12px 0 0;
+      padding-left: 20px;
+      color: var(--red);
+      font-size: 0.95rem;
+    }
+    .cand-files {
+      width: 100%;
+      list-style: none;
+      padding: 6px 0 0 12px;
+      margin: 4px 0 0;
+    }
+    .cand-file-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 0;
+      font-size: 0.95rem;
+    }
+    .feed {
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+    }
+    .feed-item { padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .feed-item:last-child { border-bottom: none; }
+    .ts { color: var(--muted); font-size: 0.9rem; margin-right: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>MAGI_1 Herder — Live Room Monitor</h1>
+      <div class="subtitle">Unlimited seats &middot; Read-only 2s polling &middot; Explicit 2-hour idle reap</div>
+    </div>
+    <div class="controls">
+      <button type="button" class="primary" onclick="runSafetyGate()">Run Safety Gate</button>
+      <button type="button" onclick="triggerReap()">Reap Idle (2h)</button>
+      <button type="button" id="stopBtn" class="danger" onclick="toggleStop()">Emergency STOP</button>
+    </div>
+  </header>
+
+  <div id="stopBanner" class="banner" role="alert">
+    EMERGENCY STOP IS ACTIVE — All mutating Magi commands are paused.
+  </div>
+
+  <section id="safetyGatePanel" class="gate-panel" aria-live="polite" aria-label="Safety Gate Results">
+    <div class="action-row">
+      <strong id="gateSummary">Safety Gate Results</strong>
+      <span id="gateOverallBadge" class="badge active">PASS</span>
+    </div>
+    <div id="gateBadges" class="gate-badges"></div>
+    <ul id="gateIssues" class="gate-issues"></ul>
+  </section>
+
+  <section class="stats" aria-label="Room summary">
+    <div class="stat"><div class="stat-label">Plugged In (Seats / Humans)</div><div class="stat-value" id="activeCount">0</div></div>
+    <div class="stat"><div class="stat-label">Collaboration Mode</div><div class="stat-value" id="collabModeStat">GROUP</div></div>
+    <div class="stat"><div class="stat-label">Stale / Plugged Out</div><div class="stat-value" id="releasedCount">0</div></div>
+    <div class="stat"><div class="stat-label">Active File Claims</div><div class="stat-value" id="claimCount">0</div></div>
+    <div class="stat"><div class="stat-label">Idle Law</div><div class="stat-value" id="idleLaw">2h</div></div>
+  </section>
+
+  <h2>Room Access, Mode &amp; Allowlist</h2>
+  <section class="panel" aria-label="Room Access and Allowlist">
+    <div class="access-header" style="margin-bottom:14px;">
+      <div class="action-row">
+        <span><strong>Work Mode:</strong></span>
+        <span id="collabBadge" class="badge active">Group (3+ Unlimited)</span>
+      </div>
+      <div class="controls" role="group" aria-label="Work Mode Selector">
+        <button type="button" id="btnModeSolo" aria-pressed="false" onclick="setWorkMode('solo')">Solo (1)</button>
+        <button type="button" id="btnModePair" aria-pressed="false" onclick="setWorkMode('pair')">Pair (2)</button>
+        <button type="button" id="btnModeGroup" aria-pressed="true" onclick="setWorkMode('group')">Group (3+)</button>
+      </div>
+    </div>
+    <div class="access-header">
+      <div class="action-row">
+        <span><strong>Room Mode:</strong></span>
+        <span id="roomModeBadge" class="badge active">Open Room</span>
+      </div>
+      <button type="button" id="inviteModeBtn" class="primary" onclick="toggleInviteMode()">Switch to Invite-Only</button>
+    </div>
+    <div class="inline-form">
+      <label for="allowHandleInput">Approve Handle</label>
+      <input id="allowHandleInput" type="text" placeholder="e.g. alex" />
+      <button type="button" class="ok" onclick="approveHandle()">Approve Handle</button>
+      <span id="allowStatus" class="status-msg" role="status" aria-live="polite"></span>
+    </div>
+    <h3>Approved Handles (Allowlist)</h3>
+    <div id="allowlistContainer" class="blocked-list" aria-live="polite">
+      <span class="meta">No handles approved yet.</span>
+    </div>
+  </section>
+
+  <h2>Invite Manager (1-Click Guest Card)</h2>
+  <section class="panel" aria-label="Invite Manager">
+    <div class="form-grid">
+      <div class="field">
+        <label for="inviteTransport">Transport</label>
+        <select id="inviteTransport">
+          <option value="github">GitHub Repo</option>
+          <option value="syncthing">Syncthing Folder</option>
+          <option value="lan">LAN Path</option>
+        </select>
+      </div>
+      <div class="field wide">
+        <label for="inviteTarget">Repo URL / Syncthing Folder ID / LAN Path</label>
+        <input id="inviteTarget" type="text" placeholder="https://github.com/org/magi-room.git" />
+      </div>
+      <div class="field">
+        <label for="inviteGuest">Guest Handle (optional)</label>
+        <input id="inviteGuest" type="text" placeholder="e.g. alex" />
+      </div>
+      <div class="field wide">
+        <label for="inviteNote">Short Note (optional)</label>
+        <input id="inviteNote" type="text" placeholder="e.g. Grab chunk-ui after reading MASTER_HANDOFF.md" />
+      </div>
+    </div>
+    <label class="checkbox-row" for="inviteAutoAllow">
+      <input id="inviteAutoAllow" type="checkbox" checked />
+      <span>Auto-approve guest in Invite-Only allowlist</span>
+    </label>
+    <div class="action-row">
+      <button type="button" class="primary" onclick="generateInvite()">Generate &amp; Copy Invite Card</button>
+      <button type="button" class="ok" onclick="copyJoinPromptOnly()">Copy JOIN_PROMPT Only</button>
+      <span id="inviteStatus" class="status-msg" role="status" aria-live="polite"></span>
+    </div>
+
+    <div id="inviteOutput" class="invite-output">
+      <div class="action-row">
+        <label for="inviteCardText">Generated Invite Card</label>
+        <button type="button" class="small ok" onclick="copyInviteCard()">Copy to Clipboard</button>
+        <span id="copyConfirm" class="status-msg" role="status" aria-live="polite"></span>
+      </div>
+      <textarea id="inviteCardText" class="invite-box" readonly aria-label="Generated Invite Card"></textarea>
+    </div>
+
+    <div class="invite-history">
+      <h3>Recent Invites (Local Only)</h3>
+      <ul id="inviteHistoryList" class="history-list">
+        <li class="meta">No invites generated yet.</li>
+      </ul>
+    </div>
+  </section>
+
+  <h2>Live Seats (Plug-In / Plug-Out)</h2>
+  <section id="seatGrid" class="grid" aria-live="polite"></section>
+
+  <h2>Active Plans &amp; Close-Work Candidates</h2>
+  <section class="two-col" aria-label="Active Plans and Close-Work Candidates">
+    <div class="panel" style="margin-bottom: 0;">
+      <h3 style="margin-top: 0;">Active Chunk Plans (plans/)</h3>
+      <ul id="plansList" class="work-list" aria-live="polite">
+        <li class="meta">No active plans found.</li>
+      </ul>
+    </div>
+    <div class="panel" style="margin-bottom: 0;">
+      <h3 style="margin-top: 0;">Close-Work Candidates (candidates/)</h3>
+      <ul id="candidatesList" class="work-list" aria-live="polite">
+        <li class="meta">No close-work candidate branches.</li>
+      </ul>
+    </div>
+  </section>
+
+  <h2>Blocked Handles</h2>
+  <section id="blockedPanel" class="panel" aria-live="polite">
+    <div id="blockedList" class="blocked-list">
+      <span class="meta">No handles are currently blocked.</span>
+    </div>
+  </section>
+
+  <h2>Recent Room Activity</h2>
+  <section id="roomFeed" class="feed" aria-live="polite"></section>
+
+  <script>
+    /**
+     * CSRF Fetch Wrapper:
+     * Reads the per-session token injected by `herder_gui.py` into the
+     * <meta name="herder-token"> tag and automatically attaches it as the
+     * `X-Herder-Token` header on every outgoing POST request.
+     * Ignores unreplaced template placeholders (starting with "__").
+     */
+    const _HERDER_CSRF = (document.querySelector('meta[name="herder-token"]') || {}).content || "";
+    const _origFetch = window.fetch.bind(window);
+    window.fetch = function(url, opts) {
+      const cfg = Object.assign({}, opts || {});
+      if (cfg.method && String(cfg.method).toUpperCase() === "POST" && _HERDER_CSRF && !_HERDER_CSRF.startsWith("__")) {
+        cfg.headers = Object.assign({}, cfg.headers || {}, { "X-Herder-Token": _HERDER_CSRF });
+      }
+      return _origFetch(url, cfg);
+    };
+
+    // Client-side mirrors of server room state updated on every /api/state poll.
+    let stopActive = false;
+    let inviteOnly = false;
+    let targetTouched = false;
+    let blockedSet = new Set();
+    let latestJoinPrompt = "";
+
+    // Prevent auto-filling the default repo URL once the operator edits the field.
+    const targetInput = document.getElementById("inviteTarget");
+    targetInput.addEventListener("input", () => { targetTouched = true; });
+    // Submit the allowlist input on Enter for keyboard accessibility.
+    const allowInput = document.getElementById("allowHandleInput");
+    allowInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        approveHandle();
+      }
+    });
+
+    /**
+     * Escapes untrusted strings for safe HTML interpolation (XSS defense).
+     * Used on all dynamic server fields (seat IDs, handles, paths, messages)
+     * before inserting them via `innerHTML` or `data-*` attributes.
+     */
+    function esc(value) {
+      return String(value ?? "").replace(/[&<>"']/g, c => (
+        {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
+      ));
+    }
+
+    /**
+     * Copies text to the system clipboard using the async Clipboard API,
+     * falling back to selecting the invite card textarea and `execCommand`.
+     */
+    async function copyText(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+      const box = document.getElementById("inviteCardText");
+      box.focus();
+      box.select();
+      return document.execCommand("copy");
+    }
+
+    /** Copies the currently generated invite card text and shows transient feedback. */
+    async function copyInviteCard() {
+      const box = document.getElementById("inviteCardText");
+      const confirmEl = document.getElementById("copyConfirm");
+      if (!box.value) return;
+      try {
+        await copyText(box.value);
+        confirmEl.className = "status-msg";
+        confirmEl.textContent = "Copied!";
+        setTimeout(() => { confirmEl.textContent = ""; }, 2500);
+      } catch (err) {
+        confirmEl.className = "status-msg err";
+        confirmEl.textContent = "Copy failed — select and press Ctrl+C.";
+      }
+    }
+
+    /** Copies only the cached JOIN_PROMPT snippet from the latest room state. */
+    async function copyJoinPromptOnly() {
+      const statusEl = document.getElementById("inviteStatus");
+      if (!latestJoinPrompt) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "JOIN_PROMPT is still loading — try again in a moment.";
+        return;
+      }
+      try {
+        await copyText(latestJoinPrompt);
+        statusEl.className = "status-msg";
+        statusEl.textContent = "JOIN_PROMPT copied to clipboard!";
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Copy failed — generate an invite card to copy manually.";
+      }
+    }
+
+    /**
+     * Invite Card Generator:
+     * Sends transport/target/guest/note options to `POST /api/invite`
+     * (optionally auto-approving the guest handle in Invite-Only mode),
+     * displays the resulting guest card, and attempts to copy it to clipboard.
+     */
+    async function generateInvite() {
+      const statusEl = document.getElementById("inviteStatus");
+      const transport = document.getElementById("inviteTransport").value;
+      const target = document.getElementById("inviteTarget").value.trim();
+      const guest = document.getElementById("inviteGuest").value.trim();
+      const note = document.getElementById("inviteNote").value.trim();
+      const autoAllow = document.getElementById("inviteAutoAllow").checked;
+
+      statusEl.className = "status-msg";
+      statusEl.textContent = "";
+      if (!target) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Enter a Repo URL, Syncthing folder ID, or LAN path first.";
+        return;
+      }
+
+      try {
+        const res = await fetch("/api/invite", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ transport, target, guest, note, auto_allow: autoAllow })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Failed to generate invite card.";
+          return;
+        }
+        if (data.join_prompt) {
+          latestJoinPrompt = data.join_prompt;
+        }
+        const outEl = document.getElementById("inviteOutput");
+        const box = document.getElementById("inviteCardText");
+        box.value = data.invite_card || "";
+        outEl.style.display = "block";
+        const autoNote = data.auto_allowed ? " (guest auto-approved in allowlist)" : "";
+        try {
+          await copyText(box.value);
+          statusEl.className = "status-msg";
+          statusEl.textContent = `Invite card generated & copied!${autoNote}`;
+        } catch (_) {
+          statusEl.className = "status-msg";
+          statusEl.textContent = `Invite card generated${autoNote}. Click Copy to Clipboard below.`;
+        }
+        await refresh();
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Error contacting local Herder server.";
+      }
+    }
+
+    /**
+     * Blocks or unblocks a user handle via `POST /api/block`.
+     * @param {string} handle - Target handle to block or unblock.
+     * @param {boolean} unblock - When true, removes the handle from the blocklist.
+     */
+    async function toggleBlock(handle, unblock) {
+      if (!handle) return;
+      try {
+        await fetch("/api/block", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ handle, unblock: Boolean(unblock) })
+        });
+        await refresh();
+      } catch (err) {
+        console.error("Block toggle failed:", err);
+      }
+    }
+
+    /**
+     * Work-Mode Switcher:
+     * Updates the room collaboration mode ("solo", "pair", or "group")
+     * via `POST /api/work_mode` and refreshes seat/mode badges.
+     */
+    async function setWorkMode(mode) {
+      const statusEl = document.getElementById("allowStatus");
+      try {
+        const res = await fetch("/api/work_mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ work_mode: mode })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Failed to update work mode.";
+          return;
+        }
+        const activeMode = String(data.work_mode || data.collaboration_mode || mode).toUpperCase();
+        statusEl.className = "status-msg";
+        statusEl.textContent = `Switched to ${activeMode} work mode.`;
+        await refresh();
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Error contacting local Herder server.";
+      }
+    }
+
+    /** Toggles room access between Open Room and Invite-Only via `POST /api/access_mode`. */
+    async function toggleInviteMode() {
+      const statusEl = document.getElementById("allowStatus");
+      try {
+        const res = await fetch("/api/access_mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ invite_only: !inviteOnly })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Failed to update room mode.";
+          return;
+        }
+        statusEl.className = "status-msg";
+        statusEl.textContent = data.invite_only
+          ? "Room switched to Invite-Only."
+          : "Room switched to Open Room.";
+        await refresh();
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Error contacting local Herder server.";
+      }
+    }
+
+    /** Adds the handle entered in `#allowHandleInput` to the room allowlist (`POST /api/allow`). */
+    async function approveHandle() {
+      const inputEl = document.getElementById("allowHandleInput");
+      const statusEl = document.getElementById("allowStatus");
+      const handle = inputEl.value.trim();
+      if (!handle) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Enter a handle to approve.";
+        return;
+      }
+      try {
+        const res = await fetch("/api/allow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ handle, remove: false })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Invalid handle.";
+          return;
+        }
+        inputEl.value = "";
+        statusEl.className = "status-msg";
+        statusEl.textContent = `Approved ${handle}.`;
+        await refresh();
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Error contacting local Herder server.";
+      }
+    }
+
+    /** Removes a previously approved handle from the room allowlist (`POST /api/allow`). */
+    async function removeAllowHandle(handle) {
+      if (!handle) return;
+      const statusEl = document.getElementById("allowStatus");
+      try {
+        const res = await fetch("/api/allow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ handle, remove: true })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Failed to remove handle.";
+          return;
+        }
+        statusEl.className = "status-msg";
+        statusEl.textContent = `Removed ${handle} from allowlist.`;
+        await refresh();
+      } catch (err) {
+        console.error("Allowlist remove failed:", err);
+      }
+    }
+
+    /** Force-releases an active or stale seat without blocking its handle (`POST /api/kick`). */
+    async function kickSeat(seatId) {
+      if (!seatId) return;
+      try {
+        await fetch("/api/kick", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ seat_id: seatId, reason: "kicked_by_host", block: false })
+        });
+        await refresh();
+      } catch (err) {
+        console.error("Kick seat failed:", err);
+      }
+    }
+
+    /**
+     * Triggers the 4-check Safety Gate (`POST /api/check`):
+     * Rule 16 compliance, Claim Collisions, Handoff Budget, and PII & Secrets.
+     * Renders per-gate pass/fail badges and an itemized issue list.
+     */
+    async function runSafetyGate() {
+      const panel = document.getElementById("safetyGatePanel");
+      const summaryEl = document.getElementById("gateSummary");
+      const overallEl = document.getElementById("gateOverallBadge");
+      const badgesEl = document.getElementById("gateBadges");
+      const issuesEl = document.getElementById("gateIssues");
+
+      panel.style.display = "block";
+      summaryEl.textContent = "Running Safety Gate...";
+      overallEl.textContent = "RUNNING";
+      overallEl.className = "badge warn";
+      badgesEl.innerHTML = "";
+      issuesEl.innerHTML = "";
+
+      try {
+        const res = await fetch("/api/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({})
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          summaryEl.textContent = "Safety Gate Error";
+          overallEl.textContent = "ERROR";
+          overallEl.className = "badge stale";
+          issuesEl.innerHTML = `<li>${esc(data.error || "Failed to execute safety gate.")}</li>`;
+          return;
+        }
+        const ok = Boolean(data.ok);
+        const gates = data.gates || {};
+        const gateMeta = [
+          ["rule16", "Rule 16"],
+          ["claims", "Claim Collisions"],
+          ["handoff", "Handoff Budget"],
+          ["pii", "PII & Secrets"]
+        ];
+        summaryEl.textContent = ok
+          ? "Safety Gate Passed (All 4 Checks Clean)"
+          : "Safety Gate Detected Issues";
+        overallEl.textContent = ok ? "ALL PASS" : "ISSUES FOUND";
+        overallEl.className = `badge ${ok ? "active" : "stale"}`;
+
+        badgesEl.innerHTML = gateMeta.map(([key, label]) => {
+          const list = Array.isArray(gates[key]) ? gates[key] : [];
+          const pass = list.length === 0;
+          return `<span class="badge ${pass ? "active" : "stale"}">${esc(label)}: ${pass ? "PASS" : `FAIL (${list.length})`}</span>`;
+        }).join("");
+
+        const allIssues = [];
+        for (const [key, label] of gateMeta) {
+          const list = Array.isArray(gates[key]) ? gates[key] : [];
+          for (const item of list) {
+            allIssues.push(`[${label}] ${item}`);
+          }
+        }
+        issuesEl.innerHTML = allIssues.map(msg => `<li>${esc(msg)}</li>`).join("");
+      } catch (err) {
+        summaryEl.textContent = "Safety Gate Error";
+        overallEl.textContent = "ERROR";
+        overallEl.className = "badge stale";
+        issuesEl.innerHTML = "<li>Error contacting local Herder server.</li>";
+      }
+    }
+
+    /** Formats a byte count into human-readable B or KiB units for plan listings. */
+    function formatBytes(bytes) {
+      const n = Number(bytes) || 0;
+      if (n < 1024) return `${n} B`;
+      return `${(n / 1024).toFixed(1)} KiB`;
+    }
+
+    /**
+     * Main Polling Loop (`GET /api/state`):
+     * Fetches the read-only room snapshot and synchronizes all dashboard panels:
+     * 1. Emergency STOP banner & toggle button
+     * 2. Room access mode (Open vs. Invite-Only) & allowlist chips
+     * 3. Room summary stats & Solo/Pair/Group work-mode selector
+     * 4. Local invite history (most recent 8 entries)
+     * 5. Live seat cards (active/warn/stale/released states, file claims, kick/block)
+     * 6. Active chunk plans (`plans/`) & close-work candidates (`candidates/`) with
+     *    SHA-256 base-file drift badges ("In Sync" vs. "Base File Drifted")
+     * 7. Blocked handles list & recent room activity feed
+     */
+    async function refresh() {
+      try {
+        const res = await fetch("/api/state", { cache: "no-store" });
+        const data = await res.json();
+        stopActive = Boolean(data.stop_active);
+        inviteOnly = Boolean(data.invite_only);
+        const blockedHandles = Array.isArray(data.blocked_handles) ? data.blocked_handles : [];
+        blockedSet = new Set(blockedHandles.map(h => String(h).toLowerCase()));
+        const allowlist = Array.isArray(data.allowlist) ? data.allowlist : [];
+        if (typeof data.join_prompt === "string" && data.join_prompt) {
+          latestJoinPrompt = data.join_prompt;
+        }
+
+        // Pre-populate the invite target once from server defaults unless user edited it.
+        if (!targetTouched && !targetInput.value && data.default_repo_url) {
+          targetInput.value = data.default_repo_url;
+        }
+
+        // 1. Emergency STOP banner and header control button.
+        document.getElementById("stopBanner").style.display = stopActive ? "block" : "none";
+        const stopBtn = document.getElementById("stopBtn");
+        stopBtn.textContent = stopActive ? "Resume Room (Clear STOP)" : "Emergency STOP";
+        stopBtn.className = stopActive ? "ok" : "danger";
+
+        // 2. Room access mode (Open Room vs. Invite-Only) and allowlist chips.
+        const modeBadge = document.getElementById("roomModeBadge");
+        const modeBtn = document.getElementById("inviteModeBtn");
+        modeBadge.textContent = inviteOnly ? "Invite-Only" : "Open Room";
+        modeBadge.className = `badge ${inviteOnly ? "warn" : "active"}`;
+        modeBtn.textContent = inviteOnly ? "Switch to Open Room" : "Switch to Invite-Only";
+        modeBtn.className = inviteOnly ? "ok" : "primary";
+
+        const allowEl = document.getElementById("allowlistContainer");
+        if (!allowlist.length) {
+          allowEl.innerHTML = '<span class="meta">No handles approved yet.</span>';
+        } else {
+          allowEl.innerHTML = allowlist.map(h => `
+            <span class="allow-chip">
+              <span>${esc(h)}</span>
+              <button type="button" class="small danger" aria-label="Remove ${esc(h)} from allowlist" data-handle="${esc(h)}" onclick="removeAllowHandle(this.dataset.handle)">&times;</button>
+            </span>
+          `).join("");
+        }
+
+        // 3. Summary counters and Solo/Pair/Group work-mode selector state.
+        const activeHumans = Array.isArray(data.active_humans) ? data.active_humans.length : 0;
+        document.getElementById("activeCount").textContent = `${data.active_count ?? 0} / ${activeHumans}`;
+        const cmode = String(data.work_mode || data.collaboration_mode || "group").toLowerCase();
+        const modeLabels = { solo: "Solo (1 Human)", pair: "Pair (2 Humans)", group: "Group (3+ Unlimited)" };
+        document.getElementById("collabModeStat").textContent = cmode.toUpperCase();
+        const collabBadge = document.getElementById("collabBadge");
+        collabBadge.textContent = modeLabels[cmode] || cmode.toUpperCase();
+        collabBadge.className = cmode === "solo" ? "badge released" : (cmode === "pair" ? "badge warn" : "badge active");
+        const soloBtn = document.getElementById("btnModeSolo");
+        const pairBtn = document.getElementById("btnModePair");
+        const groupBtn = document.getElementById("btnModeGroup");
+        soloBtn.className = cmode === "solo" ? "ok" : "";
+        pairBtn.className = cmode === "pair" ? "ok" : "";
+        groupBtn.className = cmode === "group" ? "ok" : "";
+        soloBtn.setAttribute("aria-pressed", String(cmode === "solo"));
+        pairBtn.setAttribute("aria-pressed", String(cmode === "pair"));
+        groupBtn.setAttribute("aria-pressed", String(cmode === "group"));
+        const staleCount = data.stale_count ?? 0;
+        const relCount = data.released_count ?? 0;
+        document.getElementById("releasedCount").textContent = staleCount > 0
+          ? `${staleCount} stale / ${relCount}`
+          : String(relCount);
+        document.getElementById("claimCount").textContent = (data.claims || []).length;
+        document.getElementById("idleLaw").textContent = `${Math.round((data.idle_timeout_minutes || 120) / 60)}h`;
+
+        // 4. Recent local invite history (newest first, capped at 8).
+        const historyEl = document.getElementById("inviteHistoryList");
+        const invites = Array.isArray(data.invites) ? data.invites : [];
+        if (!invites.length) {
+          historyEl.innerHTML = '<li class="meta">No invites generated yet.</li>';
+        } else {
+          historyEl.innerHTML = invites.slice().reverse().slice(0, 8).map(inv => `
+            <li class="history-item">
+              <span class="ts">${esc(inv.created_at)}</span>
+              <strong>[${esc(inv.transport)}]</strong>
+              <code>${esc(inv.target)}</code>
+              ${inv.guest ? ` &middot; Guest: <strong>${esc(inv.guest)}</strong>` : ""}
+              ${inv.note ? ` &middot; ${esc(inv.note)}` : ""}
+            </li>
+          `).join("");
+        }
+
+        // 5. Live seat cards: warn when <= 15m remain before the 2-hour idle law.
+        const grid = document.getElementById("seatGrid");
+        const seats = Array.isArray(data.seats) ? data.seats : [];
+        if (!seats.length) {
+          grid.innerHTML = '<div class="card"><div class="meta">No Magi seated yet. Run <code>python3 magi.py sit --user &lt;handle&gt;</code>.</div></div>';
+        } else {
+          grid.innerHTML = seats.map(s => {
+            const isActive = s.status === "active";
+            const isStale = s.status === "stale";
+            const warn = isActive && s.minutes_remaining <= 15;
+            const cls = isActive ? (warn ? "warn" : "active") : (isStale ? "stale" : "released");
+            const label = isActive ? (warn ? "Idle Soon" : "Plugged In") : (isStale ? "Stale (2h+)" : "Plugged Out");
+            const timerText = isActive
+              ? `Idle ${esc(s.idle_minutes)}m · ${esc(s.minutes_remaining)}m left before 2h auto-leave`
+              : (isStale
+                ? `Idle ${esc(s.idle_minutes)}m · Exceeded 2h idle law (click Reap Idle)`
+                : `Left: ${esc(s.release_reason || "manual")} (${esc(s.released_at || s.last_seen)})`);
+            const seatHandle = String(s.handle || "").trim();
+            const isBlocked = Boolean(s.blocked) || (seatHandle && blockedSet.has(seatHandle.toLowerCase()));
+            const blockedBadge = isBlocked ? '<span class="badge blocked">Blocked</span>' : "";
+            const claimsHtml = (s.claims || []).length
+              ? '<ul class="claims-list">' + s.claims.map(c => `<li><code>${esc(c.path)}</code> (${esc(c.chunk || "chunk")})</li>`).join("") + '</ul>'
+              : '<div class="meta">No active file claims.</div>';
+            const kickBtn = (isActive || isStale)
+              ? `<button type="button" class="small danger" data-seat-id="${esc(s.seat_id)}" onclick="kickSeat(this.dataset.seatId)">Kick</button>`
+              : "";
+            const blockBtn = seatHandle
+              ? `<button type="button" class="small ${isBlocked ? "ok" : "danger"}" data-handle="${esc(seatHandle)}" data-unblock="${isBlocked ? "true" : "false"}" onclick="toggleBlock(this.dataset.handle, this.dataset.unblock === 'true')">${isBlocked ? "Unblock" : "Block"} ${esc(seatHandle)}</button>`
+              : "";
+            return `
+              <article class="card ${cls}">
+                <div>
+                  <div class="card-top">
+                    <div class="seat-name">${esc(s.seat_id)}${blockedBadge}</div>
+                    <span class="badge ${cls}">${label}</span>
+                  </div>
+                  <div class="meta"><strong>AI:</strong> ${esc(s.cli)} &middot; <strong>Host:</strong> ${esc(s.host)}</div>
+                  <div class="meta">${timerText}</div>
+                  ${claimsHtml}
+                </div>
+                <div class="card-actions">${kickBtn}${blockBtn}</div>
+              </article>
+            `;
+          }).join("");
+        }
+
+        // 6a. Active chunk plans from `plans/`.
+        const plansEl = document.getElementById("plansList");
+        const plans = Array.isArray(data.plans) ? data.plans : [];
+        if (!plans.length) {
+          plansEl.innerHTML = '<li class="meta">No active plans found.</li>';
+        } else {
+          plansEl.innerHTML = plans.map(p => `
+            <li class="work-item">
+              <div><strong>${esc(p.chunk_id)}</strong> &middot; <code>${esc(p.file || p.path)}</code></div>
+              <span class="ts">${esc(p.modified || formatBytes(p.size_bytes))}</span>
+            </li>
+          `).join("");
+        }
+
+        // 6b. Close-work candidates from `candidates/` with SHA-256 base-file drift badges.
+        // Server compares each candidate's recorded base hash against the current working tree.
+        const candEl = document.getElementById("candidatesList");
+        const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+        if (!candidates.length) {
+          candEl.innerHTML = '<li class="meta">No close-work candidate branches.</li>';
+        } else {
+          candEl.innerHTML = candidates.map(c => {
+            const files = Array.isArray(c.files) ? c.files : [];
+            const filesHtml = files.length
+              ? '<ul class="cand-files">' + files.map(f => `
+                  <li class="cand-file-row">
+                    <code>${esc(f.path)}</code>
+                    <span class="badge ${f.drifted ? "warn" : "active"}">${f.drifted ? "Base File Drifted" : "In Sync"}</span>
+                  </li>
+                `).join("") + '</ul>'
+              : '<div class="meta">No tracked base hashes.</div>';
+            return `
+              <li class="work-item">
+                <div><strong>${esc(c.seat_id)}</strong> / <strong>${esc(c.chunk_id)}</strong></div>
+                ${filesHtml}
+              </li>
+            `;
+          }).join("");
+        }
+
+        // 7a. Blocked handles panel with 1-click unblock chips.
+        const blockedListEl = document.getElementById("blockedList");
+        if (!blockedHandles.length) {
+          blockedListEl.innerHTML = '<span class="meta">No handles are currently blocked.</span>';
+        } else {
+          blockedListEl.innerHTML = blockedHandles.map(h => `
+            <span class="blocked-chip">
+              <span>${esc(h)}</span>
+              <button type="button" class="small ok" data-handle="${esc(h)}" onclick="toggleBlock(this.dataset.handle, true)">Unblock</button>
+            </span>
+          `).join("");
+        }
+
+        // 7b. Recent room activity feed (newest first).
+        const feed = document.getElementById("roomFeed");
+        const events = Array.isArray(data.recent_events) ? data.recent_events : [];
+        if (!events.length) {
+          feed.innerHTML = '<div class="meta">No room messages yet.</div>';
+        } else {
+          feed.innerHTML = events.slice().reverse().map(ev => `
+            <div class="feed-item">
+              <span class="ts">${esc(ev.timestamp)}</span>
+              <strong>${esc(ev.from_seat)} &rarr; ${esc(ev.to)}</strong>
+              [${esc(ev.kind)}/${esc(ev.packet)}]: ${esc(ev.text)}
+            </div>
+          `).join("");
+        }
+      } catch (err) {
+        console.error("Herder refresh failed:", err);
+      }
+    }
+
+    /** Explicitly reaps seats that have exceeded the 2-hour idle law (`POST /api/reap`). */
+    async function triggerReap() {
+      await fetch("/api/reap", { method: "POST" });
+      await refresh();
+    }
+
+    /** Toggles the room-wide Emergency STOP latch (`POST /api/stop`, `clear: true` to resume). */
+    async function toggleStop() {
+      await fetch("/api/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clear: stopActive })
+      });
+      await refresh();
+    }
+
+    // Initial render followed by 2-second read-only polling.
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>
