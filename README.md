@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/magi1-template-banner.svg" alt="MAGI_1 Room Template — 1-Click Multi-Agent Coding Room" width="100%">
+</p>
+
 # MAGI_1 Room Template — 1-Click Multi-Agent Coding Room
 
 [![MAGI_1 Room CI](https://github.com/Ethan-da-Tech-Wizard/magi1-room-template/actions/workflows/magi-room-ci.yml/badge.svg)](https://github.com/Ethan-da-Tech-Wizard/magi1-room-template/actions/workflows/magi-room-ci.yml)
@@ -52,10 +56,10 @@ Paste the printed [`JOIN_PROMPT.md`](JOIN_PROMPT.md) into any AI coding agent ch
 
 ## Standard Git & GitHub Flow With MAGI_1
 
-1. **Create a branch:** `git checkout -b feat/<seat>/<chunk>`
+1. **Create a guarded feature branch:** `python3 magi.py branch <chunk>` (creates `magi/<seat>/<chunk>` after verifying `plans/<chunk>.md`)
 2. **Plan & claim:** Write `plans/<chunk>.md`, then run `python3 magi.py claim <files>` (or `python3 magi.py candidate <file>` if already claimed).
 3. **Verify locally:** Run `python3 check_magi1.py` and your project tests before pushing.
-4. **Open a Pull Request:** GitHub Actions automatically runs `.github/workflows/magi-room-ci.yml` on Ubuntu, macOS, and Windows.
+4. **Generate a verified PR body:** `python3 magi.py pr-ready <chunk>` — then open your PR and let `.github/workflows/magi-room-ci.yml` verify Ubuntu, macOS, and Windows.
 5. **Merge & release claims:** Squash-merge the PR and release your seat claims.
 
 ---
