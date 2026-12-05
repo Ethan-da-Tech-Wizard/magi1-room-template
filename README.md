@@ -44,6 +44,12 @@ Paste the printed [`JOIN_PROMPT.md`](JOIN_PROMPT.md) into any AI coding agent ch
 
 ---
 
+## Live Execution Proof (Real Run)
+
+![Real live terminal run of magi1-room-template](assets/live-run-screenshot.png)
+
+---
+
 ## Switch Collaboration Modes in 1 Command
 
 | Mode | Command | Best For |
