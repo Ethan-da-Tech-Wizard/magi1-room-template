@@ -13,6 +13,8 @@
 
 > Powered by **[MAGI Pact (`Ethan-da-Tech-Wizard/magi_pact`)](https://github.com/Ethan-da-Tech-Wizard/magi_pact)** — zero third-party dependencies, zero cloud lock-in, works with **Claude Code, Codex, Gemini CLI, Cursor, Antigravity, or local LLMs** on Linux, macOS, Windows, and ChromeOS.
 
+![Magi Pact v2.1.0 Terminal Demo](docs/assets/magi_pact_demo.gif)
+
 ---
 
 ## Why Use This Template? (Plain English)
